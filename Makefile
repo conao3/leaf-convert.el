@@ -69,7 +69,9 @@ help:
 build: $(ELS:%.el=%.elc)
 
 lint: .cask
-	cask exec $(EMACS) -Q --batch -l package-lint --eval '(setq package-lint-batch-fail-on-warnings t)' -f package-lint-batch-and-exit $(ELS)
+	PACKAGE_LINT_USER_DIR="$$(cask package-directory)" cask exec $(EMACS) -Q --batch -l package-lint \
+	  --eval '(setq package-user-dir (getenv "PACKAGE_LINT_USER_DIR") package-lint-batch-fail-on-warnings t)' \
+	  -f package-lint-batch-and-exit $(ELS)
 	cask exec $(EMACS) -Q --batch -l checkdoc --eval '(cl-letf (((symbol-function (quote warn)) (symbol-function (quote error)))) (mapc (function checkdoc-file) (prog1 command-line-args-left (setq command-line-args-left nil))))' $(ELS)
 
 test: build

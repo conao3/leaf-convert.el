@@ -1441,9 +1441,12 @@
          (end-of-file (list (car err) (buffer-string)))))
      '(end-of-file "(setq fill-column"))))
 
-(when (fboundp 'use-package-handler/:vc)
+(when (and (fboundp 'package-vc-install)
+           (fboundp 'use-package-handler/:vc))
   (cort-deftest-generate leaf-convert/use-package-vc :equal
-    '(((let ((byte-compile-current-file t))
+    '(((let ((byte-compile-current-file t)
+               (macroexpand-all-environment
+                '((declare-function . byte-compile-macroexpand-declare-function))))
          (cl-letf (((symbol-function 'package-vc-install)
                     (lambda (&rest _) (error "Unexpected installation during conversion"))))
            (leaf-convert-from-use-package

@@ -613,38 +613,31 @@ And kill generated leaf block to quick yank."
 
 (defvar leaf-expand-minimally)
 (defvar use-package-expand-minimally)
-(defvar use-package-ensure-function)
 (defvar use-package-use-theme)
 
 (defun leaf-convert--expand-use-package (sexp)
   "Expand the top-level `use-package' or `leaf' form SEXP.
-Leave nested declarations intact and collect compile-time declarations."
+Leave nested declarations intact and retain `:defines' declarations."
   (let* ((op (car sexp))
          (sym (gensym))
          (input (cons op (cl-subst sym 'use-package (cdr sexp))))
          (use-package-expand-minimally t)
          (use-package-use-theme nil)
          (leaf-expand-minimally t)
+         ;; Expand as runtime code, even if the caller is byte-compiling.
          (byte-compile-current-file nil)
-         (form (cl-subst 'use-package sym (macroexpand-1 input)))
-         (form* (let ((byte-compile-current-file t)
-                      (use-package-ensure-function #'ignore))
-                  ;; The compile-time expansion is only for declarations.
-                  (cl-letf (((symbol-function 'use-package-vc-install) #'ignore))
-                    (macroexpand-1 input))))
-         extra)
-    (dolist (elm form*)
-      (pcase elm
-        (`(eval-and-compile . ,forms)
-         (dolist (e forms)
-           (pcase e
-             (`(defvar ,(and (pred symbolp) sym))
-              (push `(defvar ,sym) extra)))))))
-    (pcase form
-      (`(progn . ,body)
-       (if extra `(progn ,@(nreverse extra) ,@body) form))
-      (_
-       (if extra `(progn ,@(nreverse extra) ,form) form)))))
+         (macroexpand-all-environment nil))
+    (cl-subst
+     'use-package sym
+     (if (eq op 'use-package)
+         (let ((handler (symbol-function 'use-package-handler/:defines)))
+           ;; use-package normally emits these declarations only for compilation.
+           (cl-letf (((symbol-function 'use-package-handler/:defines)
+                      (lambda (name keyword vars rest state)
+                        (append (mapcar (lambda (var) `(defvar ,var)) vars)
+                                (funcall handler name keyword vars rest state)))))
+             (macroexpand-1 input)))
+       (macroexpand-1 input)))))
 
 (defun leaf-convert--symbol-from-string (elm)
   "Convert ELM to symbol.  If ELM is nil, return DEFAULT.
