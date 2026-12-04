@@ -29,7 +29,7 @@ GIT_HOOKS    := pre-commit
 
 ##################################################
 
-.PHONY: all git-hook help build test clean
+.PHONY: all git-hook help build lint test clean
 
 all: git-hook help
 
@@ -44,6 +44,7 @@ help:
 	$(info ========)
 	$(info   - make          # Install git-hook to your local .git folder)
 	$(info   - make build    # Compile Elisp files)
+	$(info   - make lint     # Run package-lint and checkdoc)
 	$(info   - make test     # Compile Elisp files and test $(PACKAGE_NAME))
 	$(info )
 	$(info Cleaning)
@@ -66,6 +67,10 @@ help:
 ##############################
 
 build: $(ELS:%.el=%.elc)
+
+lint: .cask
+	cask exec $(EMACS) -Q --batch -l package-lint --eval '(setq package-lint-batch-fail-on-warnings t)' -f package-lint-batch-and-exit $(ELS)
+	cask exec $(EMACS) -Q --batch -l checkdoc --eval '(cl-letf (((symbol-function (quote warn)) (symbol-function (quote error)))) (mapc (function checkdoc-file) (prog1 command-line-args-left (setq command-line-args-left nil))))' $(ELS)
 
 test: build
 	cask exec $(EMACS) -Q --batch -l $(TESTFILE) -f cort-test-run-silence

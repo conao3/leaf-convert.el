@@ -7,5 +7,6 @@
 
 (development
  (depends-on "cort")
+ (depends-on "package-lint")
  (depends-on "use-package")
  (depends-on "use-package-chords"))

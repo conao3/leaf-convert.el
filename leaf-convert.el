@@ -54,7 +54,7 @@
 (require 'subr-x)
 (require 'package)
 (require 'lisp-mnt)
-(require 'thingatpt)
+(require 'lisp-mode)
 (require 'leaf)
 (require 'leaf-keywords)
 (require 'ppp)
@@ -125,9 +125,9 @@ See https://www.gnu.org/software/emacs/manual/html_node/elisp/Mode-Line-Data.htm
     (`'(,(pred integerp) . ,_rest) t)))
 
 (defun leaf-convert-contents--parse-bind-keys (op bind-keys-args contents)
-  "Parse bind-keys argument and push values to CONTENTS.
-OP is bind-keys or bind-keys* symbol.
-BIND-KEYS-ARGS is bind-keys' all argument."
+  "Parse `bind-keys' argument and push values to CONTENTS.
+OP is either `bind-keys' or `bind-keys*'.
+BIND-KEYS-ARGS contains the arguments supplied to OP."
   (let* ((keyword (pcase op ('bind-keys 'bind) ('bind-keys* 'bind*)))
          (leaf-keys-args (alist-get keyword contents))
          keyalist mapalist
@@ -140,7 +140,7 @@ BIND-KEYS-ARGS is bind-keys' all argument."
         (`(,(or `,(and (pred stringp) key) `,(and (pred vectorp) key)) . ,fn)
          (push `(,key . ,fn) (alist-get 'global-map keyalist)))
         (`(,(and (pred symbolp) map) :package ,(and (pred symbolp) pkg) . ,cells)
-         (when-let (p (alist-get map mapalist))
+         (when-let* ((p (alist-get map mapalist)))
            (unless (eq p pkg)
              (setq unknownfrg t)))
          (setf (alist-get map mapalist) pkg)
@@ -173,7 +173,7 @@ BIND-KEYS-ARGS is bind-keys' all argument."
           (:package
            (setq pkg (pop bind-keys-args))
            (unless (eq 'global-map map)
-             (when-let (p (alist-get map mapalist))
+             (when-let* ((p (alist-get map mapalist)))
                (unless (eq p pkg)
                  (setq unknownfrg t)))
              (setf (alist-get map mapalist) pkg)))
@@ -187,7 +187,7 @@ BIND-KEYS-ARGS is bind-keys' all argument."
         (setq tmp `(,@(let (lst)
                         (pcase-dolist (`(,map . ,keys) keyalist)
                           (unless (eq 'global-map map)
-                            (if-let ((mappkg (alist-get map mapalist)))
+                            (if-let* ((mappkg (alist-get map mapalist)))
                                 (setf (alist-get map lst) `(:package ,mappkg ,@(nreverse (delete-dups keys))))
                               (setf (alist-get map lst) (nreverse (delete-dups keys))))))
                         (nreverse lst))
@@ -235,6 +235,21 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
              (push elm (alist-get 'ensure contents))
            (push v (alist-get 'ensure contents)))))
 
+      ;; use-package's :vc must install before loading the package.
+      (`(,'use-package-vc-install '(,(and (pred symbolp) pkg) ,(and (pred consp) spec) nil) nil)
+       (push (cons pkg spec) (alist-get 'vc contents)))
+      (`(,'use-package-vc-install '(,(and (pred symbolp) pkg) . ,args) nil)
+       ;; Leaf's :vc keyword cannot pass an explicit revision.
+       (let* ((spec (car args))
+              (install (list 'package-vc-install
+                             `',(if spec (cons pkg spec) pkg) (cadr args))))
+         (push `(unless (package-installed-p ',pkg) ,install)
+               (alist-get 'config contents))))
+      (`(,'use-package-vc-install ',spec ,path)
+       (push (list 'progn (list 'require ''use-package)
+                   (list 'use-package-vc-install `',spec path))
+             (alist-get 'config contents)))
+
       ;; :commands
       (`(autoload ,(or `',(and (pred symbolp) elm) `#',(and (pred symbolp) elm)) . ,_args)
        (push elm (alist-get 'commands contents)))
@@ -245,6 +260,10 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
          (push sexp (alist-get 'config contents))))
 
       ;; :bind, :bind*
+      (`(keymap-global-set ,(and (pred stringp) key) ,(and (pred fnp) fn))
+       (push `(,key . ,(cadr fn)) (alist-get 'bind contents)))
+      (`(keymap-set ,(and (pred symbolp) map) ,(and (pred stringp) key) ,(and (pred fnp) fn))
+       (setq contents (leaf-convert-contents-new--sexp-1 `(define-key ,map (kbd ,key) ,fn) contents)))
       (`(define-key global-map ,(or `(kbd ,key) `,(and (pred vectorp) key)) ,(and (pred fnp) fn))
        (push `(,key . ,(cadr fn)) (alist-get 'bind contents)))
       (`(define-key ,(or 'override-global-map 'leaf-key-override-global-map) ,(or `(kbd ,key) `,(and (pred vectorp) key)) ,(and (pred fnp) fn))
@@ -315,10 +334,10 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
             (setq contents (leaf-convert-contents-new--sexp-1 `(customize-set-variable ',elm ,val ,desc) contents)))
            (`'(,(and (pred symbolp) elm) ,val)
             (setq contents (leaf-convert-contents-new--sexp-1 `(customize-set-variable ',elm ,val) contents)))
-           (``(,(and (pred symbolp) elm) ,(and (pred constp) val))
+           (`(,(or 'backquote '\`) (,(and (pred symbolp) elm) ,(and (pred constp) val)))
             (setq contents (leaf-convert-contents-new--sexp-1 `(customize-set-variable ',elm ,val) contents)))
            (_
-            (push `(customize-set-variables ,spec) (alist-get 'config contents))))))
+            (push `(custom-set-variables ,spec) (alist-get 'config contents))))))
 
       ;; :custom-face
       (`(custom-set-faces . ,specs)
@@ -326,14 +345,14 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
          (pcase spec
            (`'(,(and (pred symbolp) elm) ,val)
             (push `(,elm . ',val) (alist-get 'custom-face contents)))
-           (`(backquote (,(and (pred symbolp) elm) ,val))          ; use-package support
+           (`(,(or 'backquote '\`) (,(and (pred symbolp) elm) ,val))          ; use-package support
             (if (memq '\, (leaf-flatten val))
                 (push `(custom-set-faces (backquote (,elm ,val))) (alist-get 'config contents))
               (push `(,elm . ',val) (alist-get 'custom-face contents))))
            (_
             (push `(custom-set-faces ,spec) (alist-get 'config contents))))))
 
-      (`(apply #'face-spec-set (backquote (,(and (pred symbolp) elm) ,val)))
+      (`(apply #'face-spec-set (,(or 'backquote '\`) (,(and (pred symbolp) elm) ,val)))
        (if (memq '\, (leaf-flatten val))
            (push `(custom-set-faces (backquote (,elm ,val))) (alist-get 'config contents))
          (push `(,elm . ',val) (alist-get 'custom-face contents))))
@@ -392,12 +411,14 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
 
       ;; use-package, leaf
       (`(,(or 'use-package 'leaf) ,(and (pred symbolp) pkg) . ,_body)
+       (when (eq (car sexp) 'use-package)
+         (unless (require (car sexp) nil t)
+           (user-error "Install use-package to convert this declaration")))
        (let* ((form (leaf-convert--expand-use-package sexp))
-              (target (pcase form
-                        (`(progn . ,body) `(prog1 ',pkg ,@body))
-                        (_ `(prog1 ',pkg ,form))))
-              (leaf* (eval `(leaf-convert-from-contents (leaf-convert-contents-new--sexp ,target)))))
-         (push leaf* (alist-get 'config contents))))
+              (body (if (eq (car-safe form) 'progn) (cdr form) (list form)))
+              (inner (leaf-convert-contents-new--sexp-internal
+                      `(prog1 ',pkg ,@body) nil t)))
+         (push (leaf-convert-from-contents inner) (alist-get 'config contents))))
 
       ;; any
       (_ (push sexp (alist-get 'config contents)))))
@@ -459,12 +480,12 @@ whole block like `eval-after-load', into leaf keyword.'"
      (push sexp (alist-get 'config contents)))
 
     ;; leaf--name, :after
-    (`(with-eval-after-load ,(or `',name (and (pred stringp) name))
+    (`(,'with-eval-after-load ,(or `',name (and (pred stringp) name))
         . ,body)
-     (setq contents (leaf-convert-contents-new--sexp-internal `(eval-after-load ',name '(progn ,@body)) contents toplevel)))
+     (setq contents (leaf-convert-contents-new--sexp-internal (list 'eval-after-load `',name `'(progn ,@body)) contents toplevel)))
 
     ;; leaf--name, :after
-    (`(eval-after-load ,(or `',name (and (pred stringp) name))
+    (`(,'eval-after-load ,(or `',name (and (pred stringp) name))
         ',body)
      (let ((toplevel* (or toplevel)))   ; TODO
        (if (not toplevel*)
@@ -499,17 +520,24 @@ If specified CONTENTS, add value to it instead of new instance."
     (cond
      ((and (not pkg)))
      ((and pkg (not desc))
-      (if-let (file (locate-file (format "%s.el" pkg) load-path load-file-rep-suffixes))
+      (if-let* ((file (locate-file (format "%s.el" pkg) load-path load-file-rep-suffixes)))
           (with-temp-buffer
             (insert-file-contents file)
             (push file files)
             (push (lm-summary) docs)
-            (push (lm-homepage) urls)
+            (when-let* ((url (lm-header "\\(?:x-\\)?\\(?:url\\|homepage\\)")))
+              (push (if (string-match "\\`<\\(.+\\)>\\'" url)
+                        (match-string 1 url)
+                      url)
+                    urls))
             (dolist (keyword (lm-keywords-list)) (push keyword tags))
-            (setq reqs (when-let (str (lm-header "package-requires"))
-                         (mapcar (lambda (elt) `(,(car elt) ,(version-to-list (cadr elt))))
-                                 (package--prepare-dependencies
-                                  (package-read-from-string str)))))
+            (when-let* ((str (lm-header "package-requires")))
+              (setq reqs
+                    (mapcar (lambda (dep)
+                              (if (symbolp dep)
+                                  (list dep '(0))
+                                (list (car dep) (version-to-list (or (cadr dep) "0")))))
+                            (package-read-from-string str))))
             (if (or (package-built-in-p pkg) (string-match-p "/share/" file))
                 (push "builtin" tags)
               (push "out-of-MELPA" tags)
@@ -589,57 +617,21 @@ And kill generated leaf block to quick yank."
 (defvar use-package-use-theme)
 
 (defun leaf-convert--expand-use-package (sexp)
-  "Macroexpand-1 for use-package SEXP.
-
-  (ppp-sexp
-   (macroexpand-1
-    '(use-package color-moccur
-       :commands isearch-moccur
-       :config
-       (use-package moccur-edit))))
-  ;;=> (progn
-  ;;     (unless (fboundp 'isearch-moccur)
-  ;;       (autoload #'isearch-moccur \"color-moccur\" nil t))
-  ;;     (eval-after-load 'color-moccur
-  ;;       '(progn
-  ;;          (require 'moccur-edit nil nil)
-  ;;          t)))
-  
-  (ppp-sexp
-   (leaf-convert--expand-use-package
-    '(use-package color-moccur
-       :commands isearch-moccur
-       :config
-       (use-package moccur-edit))))
-  ;;=> (progn
-  ;;     (unless (fboundp 'isearch-moccur)
-  ;;       (autoload #'isearch-moccur \"color-moccur\" nil t))
-  ;;     (eval-after-load 'color-moccur
-  ;;       '(progn
-  ;;          (use-package moccur-edit)
-  ;;          t)))"
+  "Expand the top-level `use-package' or `leaf' form SEXP.
+Leave nested declarations intact and collect compile-time declarations."
   (let* ((op (car sexp))
          (sym (gensym))
-         (form (thread-last sexp
-                 (cl-subst sym 'use-package)
-                 (funcall (lambda (elm) (setf (car elm) op) elm))
-                 (funcall (lambda (elm)
-                            (let ((use-package-expand-minimally t)
-                                  (use-package-use-theme nil)
-                                  (leaf-expand-minimally t))
-                              (macroexpand-1 elm))))
-                 (cl-subst 'use-package sym)))
-         (form* (thread-last sexp
-                  (cl-subst sym 'use-package)
-                  (funcall (lambda (elm) (setf (car elm) op) elm))
-                  (funcall (lambda (elm)
-                             (let ((use-package-expand-minimally t)
-                                   (use-package-use-theme nil)
-                                   (leaf-expand-minimally t)
-                                   (byte-compile-current-file t)  ; use-package hack
-                                   (use-package-ensure-function 'ignore))
-                               (macroexpand-1 elm))))
-                  (cl-subst 'use-package sym)))
+         (input (cons op (cl-subst sym 'use-package (cdr sexp))))
+         (use-package-expand-minimally t)
+         (use-package-use-theme nil)
+         (leaf-expand-minimally t)
+         (byte-compile-current-file nil)
+         (form (cl-subst 'use-package sym (macroexpand-1 input)))
+         (form* (let ((byte-compile-current-file t)
+                      (use-package-ensure-function #'ignore))
+                  ;; The compile-time expansion is only for declarations.
+                  (cl-letf (((symbol-function 'use-package-vc-install) #'ignore))
+                    (macroexpand-1 input))))
          extra)
     (dolist (elm form*)
       (pcase elm
@@ -733,13 +725,13 @@ If KEY is the member of :preface :init :config."
     (let (val*)
       (dolist (elm val)
         (pcase elm
-          (`(eval-after-load ,(or `',name (and (pred stringp) name))
+          (`(,'eval-after-load ,(or `',name (and (pred stringp) name))
               ',body)
-           (push `(with-eval-after-load ',name
-                    ,@(pcase body
-                        (`(progn . ,body*)
-                         (leaf-convert--remove-constant :config body*))
-                        (_ `(,body))))
+           (push (cl-list* 'with-eval-after-load `',name
+                        (pcase body
+                          (`(progn . ,body*)
+                           (leaf-convert--remove-constant :config body*))
+                          (_ (list body))))
                  val*))
           (_ (push elm val*))))
       (nreverse val*))))
@@ -774,14 +766,14 @@ If VAL contains the same value as leaf--name, replace it with t."
     (leaf-keywords-init))
   (let ((pkg (or (alist-get 'leaf-convert--name contents) 'leaf-convert))
         (all-keywords (leaf-available-keywords)))
-    (when-let (unknown (thread-last (mapcar #'car contents)
+    (when-let* ((unknown (thread-last (mapcar #'car contents)
                          (mapcar (lambda (key)
                                    (unless (memq (intern (format ":%s" key)) all-keywords) key)))
                          (delq 'leaf-convert--name)
-                         (delq nil)))
+                         (delq nil))))
       (error "Unknown keyword%s included.  Unknown: %s"
              (if (= 1 (length unknown)) "" "s") unknown))
-    (if-let ((body (and (equal '(config) (mapcar #'car contents))
+    (if-let* ((body (and (equal '(config) (mapcar #'car contents))
                         (pcase (alist-get 'config contents)
                           (`((leaf . ,body)) body)))))
         `(leaf ,@body)
@@ -808,38 +800,65 @@ If VAL contains the same value as leaf--name, replace it with t."
     (leaf-convert-contents-new--sexp (progn ,@body))))
 
 ;;;###autoload
-(defun leaf-convert-region-replace (beg end)
-  "Replace Elisp BEG to END to leaf format.
+(defmacro leaf-convert-from-use-package (sexp)
+  "Convert a `use-package' or `leaf' declaration SEXP to leaf format."
+  (declare (indent 0) (debug (form)))
+  (pcase (car-safe sexp)
+    ((or 'use-package 'leaf) `(leaf-convert ,sexp))
+    (_ (error "Expected a use-package or leaf declaration: %S" sexp))))
 
-This command support prefix argument.
-  - With a normal, replace region with converted leaf form.
-  - With a `\\[universal-argument]', insert converted leaf form after region."
-  (interactive "r")
-  (let* ((str (format "(progn %s)" (buffer-substring beg end)))
-         (form (read str))
-         (res (eval `(leaf-convert ,form))))
-    (if (null current-prefix-arg)
+(defun leaf-convert--region-form (source)
+  "Convert SOURCE, a string containing Elisp forms, to a leaf form."
+  (let* ((input (concat "(progn\n" source "\n)"))
+         (result (read-from-string input)))
+    (unless (= (cdr result) (length input))
+      (user-error "Unexpected closing delimiter in selected Elisp"))
+    (leaf-convert-from-contents
+     (leaf-convert-contents-new--sexp-internal (car result) nil t))))
+
+(defun leaf-convert--format (form)
+  "Return FORM as indented Elisp with a final newline."
+  (with-temp-buffer
+    (delay-mode-hooks (emacs-lisp-mode))
+    (insert (ppp-sexp-to-string form))
+    (goto-char (point-min))
+    (indent-sexp)
+    (goto-char (point-max))
+    (unless (bolp)
+      (insert "\n"))
+    (buffer-string)))
+
+;;;###autoload
+(defun leaf-convert-region-replace (beg end)
+  "Replace Elisp between BEG and END with a leaf form.
+With a prefix argument, insert the converted form after the region."
+  (interactive "*r")
+  (let* ((source (buffer-substring-no-properties beg end))
+         (output (leaf-convert--format (leaf-convert--region-form source))))
+    (unless (string-suffix-p "\n" source)
+      (setq output (string-remove-suffix "\n" output)))
+    (atomic-change-group
+      (if current-prefix-arg
+          (progn
+            (goto-char end)
+            (unless (bolp)
+              (insert "\n")))
         (delete-region beg end)
-      (goto-char end)
-      (newline))
-    (insert (ppp-sexp-to-string res))
-    (delete-char -1)
-    (indent-region
-     (save-excursion (thing-at-point--beginning-of-sexp) (point)) (point))))
+        (goto-char beg))
+      (insert output))))
 
 ;;;###autoload
 (defun leaf-convert-region-pop (beg end)
-  "Pop a buffer showing the result of converting Elisp BEG to END to a leaf."
+  "Show the leaf form converted from Elisp between BEG and END."
   (interactive "r")
-  (let* ((str (format "(progn\n%s)" (buffer-substring beg end)))
-         (form (read str))
-         (res (eval `(leaf-convert ,form))))
+  (let* ((str (buffer-substring-no-properties beg end))
+         (res (leaf-convert--format (leaf-convert--region-form str))))
     (with-current-buffer (get-buffer-create "*leaf-convert*")
       (let ((inhibit-read-only t)
             (str (with-temp-buffer
                    (insert ";; Converted Leaf form\n")
                    (insert ";; --------------------------------------------------\n")
-                   (insert (ppp-sexp-to-string res))
+                   (insert res)
                    (insert "\n\n")
                    (insert ";; Selected Elisp\n")
                    (insert ";; --------------------------------------------------\n")
@@ -847,7 +866,6 @@ This command support prefix argument.
                    (emacs-lisp-mode)
                    (font-lock-mode)
                    (font-lock-default-fontify-buffer)
-                   (indent-region (point-min) (point-max))
                    (buffer-string))))
         (erase-buffer)
         (insert str)
@@ -856,9 +874,17 @@ This command support prefix argument.
 
 ;;;###autoload
 (defun leaf-convert-buffer-replace ()
-  "Replace Elisp buffer to leaf form."
-  (interactive)
-  (leaf-convert-region-replace (point-min) (point-max)))
+  "Replace the Elisp buffer with a leaf form, keeping the file header.
+With a prefix argument, append the converted form."
+  (interactive "*")
+  (let ((start (save-excursion
+                 (goto-char (point-min))
+                 (with-syntax-table emacs-lisp-mode-syntax-table
+                   (forward-comment (buffer-size)))
+                 (point))))
+    (when (= start (point-max))
+      (user-error "No Elisp forms in buffer"))
+    (leaf-convert-region-replace start (point-max))))
 
 ;;;###autoload
 (defun leaf-convert-buffer-pop ()

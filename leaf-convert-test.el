@@ -1174,7 +1174,7 @@
         :custom ((comint-prompt-read-only . t)
                  (leaf-keywords-optional . '(:doc :url :tag)))
         :config
-        (customize-set-variables
+        (custom-set-variables
          `(comint-buffer-maximum-size ,(* 256 256)))))))
 
 (cort-deftest-generate leaf-convert/custom* :equal
@@ -1378,6 +1378,87 @@
     ((leaf-convert--mode-line-structp ''(:propertize " Rbow" face '(:foreground "green"))) t)
     ((leaf-convert--mode-line-structp ''(rainbow-mode-mode-linep " Rbow/t" " Rbow/nil")) t)
     ((leaf-convert--mode-line-structp ''(3 " Rbow" "/" "s")) t)))
+
+(cort-deftest-generate leaf-convert/modern-elisp :equal
+  '(((leaf-convert
+      (prog1 'demo
+        (keymap-global-set "C-c d" #'display-line-numbers-mode)
+        (keymap-set emacs-lisp-mode-map "C-c e" #'eval-buffer)
+        (setopt fill-column 80
+                sentence-end-double-space nil)))
+     '(leaf demo
+        :bind (("C-c d" . display-line-numbers-mode)
+               (emacs-lisp-mode-map ("C-c e" . eval-buffer)))
+        :config (setopt fill-column 80 sentence-end-double-space nil)))
+    ((leaf-convert
+      (keymap-set (current-local-map) key #'eval-buffer))
+     '(leaf leaf-convert :config (keymap-set (current-local-map) key #'eval-buffer)))
+    ((leaf-convert-from-use-package (use-package foo :defer t))
+     '(leaf foo))
+    ((leaf-convert (custom-set-variables `(fill-column 80)))
+     '(leaf leaf-convert :custom ((fill-column . 80))))))
+
+(cort-deftest-generate leaf-convert/replace :equal
+  '(((with-temp-buffer
+       (insert "(setq fill-column 80) ;; trailing comment")
+       (leaf-convert-buffer-replace)
+       (read (buffer-string)))
+     '(leaf leaf-convert :setq ((fill-column . 80))))
+    ((with-temp-buffer
+       (insert ";; -*- lexical-binding: t; -*-\n\n(setq fill-column 80)\n")
+       (leaf-convert-buffer-replace)
+       (buffer-string))
+     ";; -*- lexical-binding: t; -*-\n\n(leaf leaf-convert\n  :setq ((fill-column . 80)))\n")
+    ((with-temp-buffer
+       (insert ";; before\n(setq fill-column 80)\n;; after\n")
+       (goto-char (point-min))
+       (forward-line 2)
+       (set-mark (point))
+       (forward-line -1)
+       (call-interactively #'leaf-convert-region-replace)
+       (buffer-string))
+     ";; before\n(leaf leaf-convert\n  :setq ((fill-column . 80)))\n;; after\n")
+    ((with-temp-buffer
+       (insert "(setq fill-column 80)\n;; after\n")
+       (goto-char (point-min))
+       (forward-line 1)
+       (let ((current-prefix-arg '(4)))
+         (leaf-convert-region-replace (point-min) (point)))
+       (buffer-string))
+     "(setq fill-column 80)\n(leaf leaf-convert\n  :setq ((fill-column . 80)))\n;; after\n")
+    ((with-temp-buffer
+       (let ((input "(setq fill-column 80)) (message \"ignored\")"))
+         (insert input)
+         (list (condition-case err
+                   (leaf-convert-buffer-replace)
+                 (user-error (car err)))
+               (equal input (buffer-string)))))
+     '(user-error t))
+    ((with-temp-buffer
+       (insert "(setq fill-column")
+       (condition-case err
+           (leaf-convert-buffer-replace)
+         (end-of-file (list (car err) (buffer-string)))))
+     '(end-of-file "(setq fill-column"))))
+
+(when (fboundp 'use-package-handler/:vc)
+  (cort-deftest-generate leaf-convert/use-package-vc :equal
+    '(((let ((byte-compile-current-file t))
+         (cl-letf (((symbol-function 'package-vc-install)
+                    (lambda (&rest _) (error "Unexpected installation during conversion"))))
+           (leaf-convert-from-use-package
+            (use-package demo :vc (:url "https://example.com/demo.git" :rev :newest)
+                         :defer t))))
+       '(leaf demo :vc (demo :url "https://example.com/demo.git")))
+      ((let ((calls nil))
+         (cl-letf (((symbol-function 'package-vc-install)
+                    (lambda (&rest args) (push args calls)))
+                   ((symbol-function 'package-installed-p) #'ignore))
+           (let ((form (leaf-convert
+                        (use-package demo :vc (:url "https://example.com/demo.git" :rev "v1")
+                                     :defer t))))
+             (list calls (progn (eval form) calls)))))
+       '(nil (((demo :url "https://example.com/demo.git") "v1")))))))
 
 ;; (provide 'leaf-convert-test)
 

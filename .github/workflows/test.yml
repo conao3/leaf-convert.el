@@ -16,9 +16,6 @@ jobs:
           - '27.1'
           - '31.1'
           - 'snapshot'
-        include:
-          - emacs_version: 'snapshot'
-            allow_failure: true
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -28,9 +25,8 @@ jobs:
       - uses: cask/setup-cask@v1.1.0
 
       - name: Run tests
-        if: matrix.allow_failure != true
-        run: 'make test'
+        run: make test
 
-      - name: Run tests (allow failure)
-        if: matrix.allow_failure == true
-        run: 'make test || true'
+      - name: Run lint
+        if: matrix.emacs_version == '31.1'
+        run: make lint
