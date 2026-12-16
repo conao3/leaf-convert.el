@@ -37,6 +37,14 @@ Install from MELPA:
 
 Pass any S-expressions to ~leaf-convert~ to get the corresponding ~leaf~ form.
 
+To try a conversion without editing the source, select Elisp and run
+~M-x leaf-convert-region-pop~, or use ~M-x leaf-convert-buffer-pop~ for the
+whole buffer. Use ~M-x leaf-convert-region-replace~ or
+~M-x leaf-convert-buffer-replace~ to replace the source; with ~C-u~, these
+commands insert the result after the source instead. Buffer replacement
+keeps leading comments, including the file header. Preview and replacement
+require at least one Elisp form.
+
 ** Converting key bindings
 
 #+begin_src emacs-lisp
@@ -58,6 +66,20 @@ Pass any S-expressions to ~leaf-convert~ to get the corresponding ~leaf~ form.
 ;;           ("o" . dired-omit-mode)
 ;;           ("a" . some-custom-dired-function))))
 #+end_src
+
+Literal ~keymap-global-set~, ~keymap-set~, ~keymap-global-unset~, and
+~keymap-unset~ forms can also become bindings. Unsets convert only when the
+optional ~REMOVE~ argument is omitted or nil; removing a binding can expose
+an inherited binding, so those forms stay in ~:config~. Computed key
+expressions and computed keymaps remain in ~:config~ as well.
+
+** Keeping Elisp behavior
+
+Not every form maps to a ~leaf~ keyword. For example, ~setopt~ stays in
+~:config~ to keep its type-checking and setter behavior. The converter also
+keeps a multi-variable ~setq~ or ~setq-default~ together when splitting it
+would change assignment order, and preserves literal Custom specifications
+with explicit ~NOW~, ~REQUEST~, or ~COMMENT~ metadata.
 
 ** Converting use-package declarations
 

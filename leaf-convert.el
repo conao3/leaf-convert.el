@@ -195,6 +195,11 @@ BIND-KEYS-ARGS contains the arguments supplied to OP."
         (setf (alist-get keyword contents) tmp)))
     contents))
 
+(defun leaf-convert--static-key-p (form)
+  "Return non-nil if FORM is a literal key or a literal `kbd' call."
+  (pcase form
+    ((or (pred stringp) (pred vectorp) `(kbd ,(pred stringp))) t)))
+
 (defun leaf-convert-contents-new--sexp-1 (sexp contents)
   "Internal recursive function of `leaf-convert-contents-new--sexp'.
 Add convert SEXP to leaf-convert-contents to CONTENTS."
@@ -264,30 +269,35 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
        (push `(,key . ,(cadr fn)) (alist-get 'bind contents)))
       (`(keymap-set ,(and (pred symbolp) map) ,(and (pred stringp) key) ,(and (pred fnp) fn))
        (setq contents (leaf-convert-contents-new--sexp-1 `(define-key ,map (kbd ,key) ,fn) contents)))
-      (`(define-key global-map ,(or `(kbd ,key) `,(and (pred vectorp) key)) ,(and (pred fnp) fn))
+      ;; A non-nil REMOVE can expose a binding inherited from a parent map.
+      (`(keymap-global-unset ,(and (pred stringp) key) . ,(or 'nil '(nil)))
+       (push `(,key . nil) (alist-get 'bind contents)))
+      (`(keymap-unset ,(and (pred symbolp) map) ,(and (pred stringp) key) . ,(or 'nil '(nil)))
+       (setq contents (leaf-convert-contents-new--sexp-1 `(define-key ,map (kbd ,key) nil) contents)))
+      (`(define-key global-map ,(or `(kbd ,(and (pred stringp) key)) `,(and (pred vectorp) key)) ,(and (pred fnp) fn))
        (push `(,key . ,(cadr fn)) (alist-get 'bind contents)))
-      (`(define-key ,(or 'override-global-map 'leaf-key-override-global-map) ,(or `(kbd ,key) `,(and (pred vectorp) key)) ,(and (pred fnp) fn))
+      (`(define-key ,(or 'override-global-map 'leaf-key-override-global-map) ,(or `(kbd ,(and (pred stringp) key)) `,(and (pred vectorp) key)) ,(and (pred fnp) fn))
        (push `(,key . ,(cadr fn)) (alist-get 'bind* contents)))
-      (`(define-key ,(and (pred symbolp) map) ,(or `(kbd ,key) `,(and (pred vectorp) key)) ,(and (pred fnp) fn))
+      (`(define-key ,(and (pred symbolp) map) ,(or `(kbd ,(and (pred stringp) key)) `,(and (pred vectorp) key)) ,(and (pred fnp) fn))
        (push `(,map (,key . ,(cadr fn))) (alist-get 'bind contents)))
-      (`(global-set-key ,(or `(kbd ,key) `,(and (pred vectorp) key) `,(and (pred stringp) key)) ,(and (pred fnp) fn))
+      (`(global-set-key ,(or `(kbd ,(and (pred stringp) key)) `,(and (pred vectorp) key) `,(and (pred stringp) key)) ,(and (pred fnp) fn))
        (setq contents (leaf-convert-contents-new--sexp-1 `(define-key global-map ,(if (stringp key) `(kbd ,key) key) ,fn) contents)))
-      (`(global-unset-key ,(or `(kbd ,key) `,(and (pred vectorp) key) `,(and (pred stringp) key)))
+      (`(global-unset-key ,(or `(kbd ,(and (pred stringp) key)) `,(and (pred vectorp) key) `,(and (pred stringp) key)))
        (setq contents (leaf-convert-contents-new--sexp-1 `(define-key global-map ,(if (stringp key) `(kbd ,key) key) nil) contents)))
-      (`(bind-key ,key ,(and (pred fnp) fn))
+      (`(bind-key ,(and (pred leaf-convert--static-key-p) key) ,(and (pred fnp) fn))
        (setq contents (leaf-convert-contents-new--sexp-1 `(define-key global-map ,(if (stringp key) `(kbd ,key) key) ,fn) contents)))
-      (`(bind-key ,key ,(and (pred fnp) fn) ,(and (pred symbolp) map))
+      (`(bind-key ,(and (pred leaf-convert--static-key-p) key) ,(and (pred fnp) fn) ,(and (pred symbolp) map))
        (setq contents (leaf-convert-contents-new--sexp-1 `(define-key ,map ,(if (stringp key) `(kbd ,key) key) ,fn) contents)))
-      (`(bind-key* ,key ,(and (pred fnp) fn))
+      (`(bind-key* ,(and (pred leaf-convert--static-key-p) key) ,(and (pred fnp) fn))
        (setq contents (leaf-convert-contents-new--sexp-1 `(define-key override-global-map ,(if (stringp key) `(kbd ,key) key) ,fn) contents)))
       (`(,(and (or 'bind-keys 'bind-keys*) op) . ,args)
        (setq contents (leaf-convert-contents--parse-bind-keys op args contents)))
 
-      (`(leaf-key ,key ,(and (pred fnp) fn))
+      (`(leaf-key ,(and (pred leaf-convert--static-key-p) key) ,(and (pred fnp) fn))
        (setq contents (leaf-convert-contents-new--sexp-1 `(define-key global-map ,(if (stringp key) `(kbd ,key) key) ,fn) contents)))
-      (`(leaf-key ,key ,(and (pred fnp) fn) ,(and (pred symbolp) map))
+      (`(leaf-key ,(and (pred leaf-convert--static-key-p) key) ,(and (pred fnp) fn) ,(and (pred symbolp) map))
        (setq contents (leaf-convert-contents-new--sexp-1 `(define-key ,map ,(if (stringp key) `(kbd ,key) key) ,fn) contents)))
-      (`(leaf-key* ,key ,(and (pred fnp) fn))
+      (`(leaf-key* ,(and (pred leaf-convert--static-key-p) key) ,(and (pred fnp) fn))
        (setq contents (leaf-convert-contents-new--sexp-1 `(define-key leaf-key-override-global-map ,(if (stringp key) `(kbd ,key) key) ,fn) contents)))
       (`(leaf-keys ,spec)
        (let ((spec* (if (cdr (last spec)) (list spec) spec)))
@@ -311,18 +321,21 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
       ;; :hook
       (`(add-hook ',(and (pred symbolp) elm) ,(or `',(and (pred symbolp) fn) `#',(and (pred symbolp) fn)))
        (push `(,elm . ,fn) (alist-get 'hook contents)))
-      (`(add-hook ',(and (pred symbolp) elm) ,(or `',(and (pred symbolp) fn) `#',(and (pred symbolp) fn)) ,_append)
+      ;; Keep the historical conversion for the legacy APPEND argument.
+      ;; A computed depth, numeric depth, or local hook is not representable.
+      (`(add-hook ',(and (pred symbolp) elm) ,(or `',(and (pred symbolp) fn) `#',(and (pred symbolp) fn)) ,(or 'nil 't))
        (push `(,elm . ,fn) (alist-get 'hook contents)))
 
       ;; :custom, :custom*
       (`(customize-set-variable ',(and (pred symbolp) elm) ,(and (pred constp) val))
        (push `(,elm . ,val) (alist-get 'custom contents)))
-      (`(customize-set-variable ',(and (pred symbolp) elm) ,(and (pred constp) val) ,(pred (string-match "^Customized with use-package")))
-       (setq contents (leaf-convert-contents-new--sexp-1 `(customize-set-variable ',elm ,val) contents)))
-      (`(customize-set-variable ',(and (pred symbolp) elm) ,(and (pred constp) val) ,(pred (string-match "^Customized with leaf")))
-       (setq contents (leaf-convert-contents-new--sexp-1 `(customize-set-variable ',elm ,val) contents)))
+      (`(customize-set-variable ',(and (pred symbolp) elm) ,(and (pred constp) val) nil)
+       (push `(,elm . ,val) (alist-get 'custom contents)))
       (`(customize-set-variable ',(and (pred symbolp) elm) ,(and (pred constp) val) ,(and (pred stringp) desc))
-       (push `(,elm ,val ,desc) (alist-get 'custom* contents)))
+       (if (or (string-match-p "^Customized with use-package" desc)
+               (string-match-p "^Customized with leaf" desc))
+           (push `(,elm . ,val) (alist-get 'custom contents))
+         (push `(,elm ,val ,desc) (alist-get 'custom* contents))))
       (`(funcall (or (get ',(and (pred symbolp) elm) 'custom-set) #'set-default) ',(and (pred symbolp) elm2) ,(and (pred constp) val))
        (if (eq elm elm2)
            (setq contents (leaf-convert-contents-new--sexp-1 `(customize-set-variable ',elm ,val) contents))
@@ -330,9 +343,11 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
       (`(custom-set-variables . ,specs)
        (dolist (spec specs)
          (pcase spec
-           (`'(,(and (pred symbolp) elm) ,val ,desc)
+           ;; Retain the legacy three-element string-comment shorthand.
+           ;; Real NOW, REQUEST and COMMENT arguments belong to Custom.
+           (`'(,(and (pred symbolp) elm) ,(and (pred constp) val) ,(and (pred stringp) desc))
             (setq contents (leaf-convert-contents-new--sexp-1 `(customize-set-variable ',elm ,val ,desc) contents)))
-           (`'(,(and (pred symbolp) elm) ,val)
+           (`'(,(and (pred symbolp) elm) ,(and (pred constp) val))
             (setq contents (leaf-convert-contents-new--sexp-1 `(customize-set-variable ',elm ,val) contents)))
            (`(,(or 'backquote '\`) (,(and (pred symbolp) elm) ,(and (pred constp) val)))
             (setq contents (leaf-convert-contents-new--sexp-1 `(customize-set-variable ',elm ,val) contents)))
@@ -399,11 +414,18 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
            (_ (push `(delight '(,args)) (alist-get 'config contents))))))
 
       ;; :setq, :setq-default
-      (`(,(and (or 'setq 'setq-default) op) ,(and (pred atom) elm) ,(and (pred constp) val))
-       (push `(,elm . ,val) (alist-get op contents)))
-      (`(,(and (or 'setq 'setq-default) op) ,sym ,val . ,(and (pred identity) args))
-       (setq contents (leaf-convert-contents-new--sexp-1 `(,op ,sym ,val) contents))
-       (setq contents (leaf-convert-contents-new--sexp-1 `(,op ,@args) contents)))
+      (`(,(and (or 'setq 'setq-default) op) . ,args)
+       ;; Splitting the form across keywords can reorder assignments.
+       ;; Keep repeated targets together, too: keyword values are deduplicated.
+       (let ((count (ignore-errors (cl-list-length args)))
+             vars)
+         (if (and args count (cl-evenp count)
+                  (cl-loop for (var value) on args by #'cddr
+                           always (and (symbolp var) (constp value)
+                                       (not (memq var vars)) (push var vars))))
+             (cl-loop for (var value) on args by #'cddr
+                      do (push (cons var value) (alist-get op contents)))
+           (push sexp (alist-get 'config contents)))))
 
       ;; special Sexp will expand :preface
       (`(,(pred (lambda (elm) (memq elm leaf-convert-preface-op-list))) . ,_body)
@@ -806,6 +828,8 @@ If VAL contains the same value as leaf--name, replace it with t."
          (result (read-from-string input)))
     (unless (= (cdr result) (length input))
       (user-error "Unexpected closing delimiter in selected Elisp"))
+    (unless (cdar result)
+      (user-error "No Elisp forms in selection"))
     (leaf-convert-from-contents
      (leaf-convert-contents-new--sexp-internal (car result) nil t))))
 
@@ -824,7 +848,8 @@ If VAL contains the same value as leaf--name, replace it with t."
 ;;;###autoload
 (defun leaf-convert-region-replace (beg end)
   "Replace Elisp between BEG and END with a leaf form.
-With a prefix argument, insert the converted form after the region."
+With a prefix argument, insert the converted form after the region.
+Signal a user error if the region contains no Elisp forms."
   (interactive "*r")
   (let* ((source (buffer-substring-no-properties beg end))
          (output (leaf-convert--format (leaf-convert--region-form source))))
@@ -842,7 +867,8 @@ With a prefix argument, insert the converted form after the region."
 
 ;;;###autoload
 (defun leaf-convert-region-pop (beg end)
-  "Show the leaf form converted from Elisp between BEG and END."
+  "Show the leaf form converted from Elisp between BEG and END.
+Signal a user error if the region contains no Elisp forms."
   (interactive "r")
   (let* ((str (buffer-substring-no-properties beg end))
          (res (leaf-convert--format (leaf-convert--region-form str))))

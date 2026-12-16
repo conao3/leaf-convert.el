@@ -1398,6 +1398,89 @@
     ((leaf-convert (custom-set-variables `(fill-column 80)))
      '(leaf leaf-convert :custom ((fill-column . 80))))))
 
+(cort-deftest-generate leaf-convert/keymap-unset :equal
+  '(((leaf-convert
+      (keymap-global-unset "C-c d")
+      (keymap-unset demo-mode-map "C-c e" nil))
+     '(leaf leaf-convert
+        :bind (("C-c d") (demo-mode-map ("C-c e")))))
+    ((leaf-convert
+      (keymap-global-unset "C-c d" t)
+      (keymap-unset demo-mode-map "C-c e" remove)
+      (keymap-unset (current-local-map) "C-c f")
+      (keymap-unset demo-mode-map dynamic-key))
+     '(leaf leaf-convert
+        :config
+        (keymap-global-unset "C-c d" t)
+        (keymap-unset demo-mode-map "C-c e" remove)
+        (keymap-unset (current-local-map) "C-c f")
+        (keymap-unset demo-mode-map dynamic-key)))
+    ((leaf-convert
+      (define-key demo-mode-map (kbd dynamic-key) #'demo)
+      (global-set-key (kbd (concat "C-c " suffix)) #'demo)
+      (global-unset-key (kbd dynamic-key))
+      (bind-key dynamic-key #'demo demo-mode-map))
+     '(leaf leaf-convert
+        :config
+        (define-key demo-mode-map (kbd dynamic-key) #'demo)
+        (global-set-key (kbd (concat "C-c " suffix)) #'demo)
+        (global-unset-key (kbd dynamic-key))
+        (bind-key dynamic-key #'demo demo-mode-map)))))
+
+(defvar leaf-convert-test-keymap nil
+  "Temporary keymap used to evaluate converted bindings.")
+
+(when (fboundp 'keymap-unset)
+  (cort-deftest-generate leaf-convert/keymap-unset-inheritance :equal
+    '(((let ((parent (make-sparse-keymap))
+             (leaf-convert-test-keymap (make-sparse-keymap))
+             (leaf-key-bindlist nil))
+         (define-key parent (kbd "x") #'ignore)
+         (set-keymap-parent leaf-convert-test-keymap parent)
+         (eval (leaf-convert (keymap-unset leaf-convert-test-keymap "x")) t)
+         (let ((unset (lookup-key leaf-convert-test-keymap (kbd "x"))))
+           (eval (leaf-convert (keymap-unset leaf-convert-test-keymap "x" t)) t)
+           (list unset (lookup-key leaf-convert-test-keymap (kbd "x")))))
+       '(nil ignore)))))
+
+(cort-deftest-generate leaf-convert/form-edge-cases :equal
+  '(((leaf-convert
+      (setq demo-first (compute-value) demo-second demo-first))
+     '(leaf leaf-convert
+        :config (setq demo-first (compute-value) demo-second demo-first)))
+    ((leaf-convert (setq-default demo-value 1 demo-value 2 demo-value 1))
+     '(leaf leaf-convert
+        :config (setq-default demo-value 1 demo-value 2 demo-value 1)))
+    ((leaf-convert (setq demo-value 1 incomplete)
+                   (setq demo-value 1 . improper))
+     '(leaf leaf-convert
+        :config (setq demo-value 1 incomplete)
+        (setq demo-value 1 . improper)))
+    ((leaf-convert
+      (add-hook 'demo-hook #'demo-fn 10)
+      (add-hook 'demo-hook #'other-fn hook-depth)
+      (add-hook 'demo-hook #'local-fn nil t))
+     '(leaf leaf-convert
+        :config
+        (add-hook 'demo-hook #'demo-fn 10)
+        (add-hook 'demo-hook #'other-fn hook-depth)
+        (add-hook 'demo-hook #'local-fn nil t)))
+    ((leaf-convert
+      (customize-set-variable 'demo-option 3 nil)
+      (customize-set-variable 'demo-commented 4 comment)
+      (custom-set-variables '(demo-now 5 t)
+                            '(demo-later 6 nil)
+                            '(demo-computed (compute-value))
+                            '(demo-complete 7 t (demo) "Keep this.")))
+     '(leaf leaf-convert
+        :custom ((demo-option . 3))
+        :config
+        (customize-set-variable 'demo-commented 4 comment)
+        (custom-set-variables '(demo-now 5 t))
+        (custom-set-variables '(demo-later 6 nil))
+        (custom-set-variables '(demo-computed (compute-value)))
+        (custom-set-variables '(demo-complete 7 t (demo) "Keep this."))))))
+
 (cort-deftest-generate leaf-convert/replace :equal
   '(((with-temp-buffer
        (insert "(setq fill-column 80) ;; trailing comment")
@@ -1440,6 +1523,36 @@
            (leaf-convert-buffer-replace)
          (end-of-file (list (car err) (buffer-string)))))
      '(end-of-file "(setq fill-column"))))
+
+(cort-deftest-generate leaf-convert/preview :equal
+  '(((with-temp-buffer
+       (let ((source "(setq fill-column 80) ;; preview only")
+             (displayed nil))
+         (insert source)
+         (unwind-protect
+             (cl-letf (((symbol-function 'pop-to-buffer)
+                        (lambda (buffer &rest _) (setq displayed buffer))))
+               (call-interactively #'leaf-convert-buffer-pop)
+               (list (equal source (buffer-string))
+                     (with-current-buffer displayed
+                       (and buffer-read-only
+                            (eq major-mode 'help-mode)
+                            (string-match-p (regexp-quote source) (buffer-string))
+                            (string-match-p ":setq" (buffer-string))
+                            t))))
+           (when (buffer-live-p displayed) (kill-buffer displayed)))))
+     '(t t))
+    ((with-temp-buffer
+       (let ((source ";; comments only"))
+         (insert source)
+         (list (condition-case err
+                   (leaf-convert-region-replace (point-min) (point-max))
+                 (user-error (car err)))
+               (condition-case err
+                   (leaf-convert-region-pop (point-min) (point-max))
+                 (user-error (car err)))
+               (equal source (buffer-string)))))
+     '(user-error user-error t))))
 
 (when (and (fboundp 'package-vc-install)
            (fboundp 'use-package-handler/:vc))
