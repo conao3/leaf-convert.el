@@ -241,10 +241,11 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
            (push v (alist-get 'ensure contents)))))
 
       ;; use-package's :vc must install before loading the package.
-      (`(,'use-package-vc-install '(,(and (pred symbolp) pkg) ,(and (pred consp) spec) nil) nil)
+      ((and `(,'use-package-vc-install '(,(and (pred symbolp) pkg) ,(and (pred consp) spec) nil) nil)
+            (guard (memq :vc (leaf-available-keywords))))
        (push (cons pkg spec) (alist-get 'vc contents)))
       (`(,'use-package-vc-install '(,(and (pred symbolp) pkg) . ,args) nil)
-       ;; Leaf's :vc keyword cannot pass an explicit revision.
+       ;; Use package-vc for an explicit revision or a leaf without :vc.
        (let* ((spec (car args))
               (install (list 'package-vc-install
                              `',(if spec (cons pkg spec) pkg) (cadr args))))
@@ -361,14 +362,14 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
            (`'(,(and (pred symbolp) elm) ,val)
             (push `(,elm . ',val) (alist-get 'custom-face contents)))
            (`(,(or 'backquote '\`) (,(and (pred symbolp) elm) ,val))          ; use-package support
-            (if (memq '\, (leaf-flatten val))
+            (if (cl-intersection '(\, \,@) (leaf-flatten val))
                 (push `(custom-set-faces (backquote (,elm ,val))) (alist-get 'config contents))
               (push `(,elm . ',val) (alist-get 'custom-face contents))))
            (_
             (push `(custom-set-faces ,spec) (alist-get 'config contents))))))
 
       (`(apply #'face-spec-set (,(or 'backquote '\`) (,(and (pred symbolp) elm) ,val)))
-       (if (memq '\, (leaf-flatten val))
+       (if (cl-intersection '(\, \,@) (leaf-flatten val))
            (push `(custom-set-faces (backquote (,elm ,val))) (alist-get 'config contents))
          (push `(,elm . ',val) (alist-get 'custom-face contents))))
 
@@ -863,7 +864,11 @@ Signal a user error if the region contains no Elisp forms."
               (insert "\n")))
         (delete-region beg end)
         (goto-char beg))
-      (insert output))))
+      (let ((start (point)))
+        (insert output)
+        ;; Align the form with the code that encloses the region.
+        (when (derived-mode-p 'emacs-lisp-mode)
+          (indent-region start (point)))))))
 
 ;;;###autoload
 (defun leaf-convert-region-pop (beg end)

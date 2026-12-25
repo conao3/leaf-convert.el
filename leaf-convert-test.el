@@ -1576,6 +1576,47 @@
              (list calls (progn (eval form) calls)))))
        '(nil (((demo :url "https://example.com/demo.git") "v1")))))))
 
+(when (and (fboundp 'package-vc-install)
+           (fboundp 'use-package-handler/:vc))
+  (cort-deftest-generate leaf-convert/use-package-vc-without-leaf-support :equal
+    '(((progn
+         (unless leaf-keywords-init-frg (leaf-keywords-init))
+         (let ((leaf-keywords (cl-loop for (key value) on leaf-keywords by #'cddr
+                                       unless (eq key :vc) append (list key value))))
+           (leaf-convert-from-use-package
+            (use-package demo :vc (:url "https://example.com/demo.git" :rev :newest)
+                         :defer t))))
+       '(leaf demo
+          :config
+          (unless (package-installed-p 'demo)
+            (package-vc-install '(demo :url "https://example.com/demo.git") nil)))))))
+
+(cort-deftest-generate leaf-convert/custom-face-splice :equal
+  '(((leaf-convert (custom-set-faces `(default ((t ,@demo-attributes)))))
+     '(leaf leaf-convert
+        :config (custom-set-faces (backquote (default ((t ,@demo-attributes)))))))
+    ((leaf-convert (apply #'face-spec-set `(demo-face ((t ,@demo-attributes)))))
+     '(leaf leaf-convert
+        :config (custom-set-faces (backquote (demo-face ((t ,@demo-attributes)))))))))
+
+(cort-deftest-generate leaf-convert/replace-nested :equal
+  '(((with-temp-buffer
+       (emacs-lisp-mode)
+       (insert "(when demo\n  (setq fill-column 80)\n  (demo))\n")
+       (search-backward "(setq")
+       (leaf-convert-region-replace (point) (line-end-position))
+       (buffer-string))
+     "(when demo\n  (leaf leaf-convert\n    :setq ((fill-column . 80)))\n  (demo))\n")
+    ((with-temp-buffer
+       (emacs-lisp-mode)
+       (insert "(when demo\n  (setq fill-column 80)\n  (demo))\n")
+       (search-backward "(setq")
+       (let ((current-prefix-arg '(4)))
+         (leaf-convert-region-replace (line-beginning-position)
+                                      (line-beginning-position 2)))
+       (buffer-string))
+     "(when demo\n  (setq fill-column 80)\n  (leaf leaf-convert\n    :setq ((fill-column . 80)))\n  (demo))\n")))
+
 ;; (provide 'leaf-convert-test)
 
 ;; Local Variables:
