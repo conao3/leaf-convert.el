@@ -1,0 +1,45 @@
+{
+  "base": "c6fa3884f422ade6b8cd2ee9fddc0a1154c80d0b",
+  "platform": "Codex Cloud Debian 13 amd64",
+  "runtime": "Emacs 30.1, bundled use-package, source load, one fresh process per run",
+  "command": "../scratch/emacs -l leaf-convert-test.el -f cort-test-run-silence",
+  "wrapper": "Emacs -Q --batch with -L . and dependency directories. Only bind-chord.el and use-package-chords.el from use-package checkout.",
+  "dependencies": {
+    "leaf": "23eaa32a8cba7e77679d5162ae3d40fd1bf7f19f",
+    "leaf-keywords": "6434bab5ea44838acf8da56175c962f1527808a6",
+    "ppp": "acaffc3e9c79c8d8b37b584c033ce7a5ca7cc9c2",
+    "cort": "8c32160e9462d5214a5c2b9526a1b1c6bed13985",
+    "ansi": "584be727097c9e34638d8c6161560de60202fb18",
+    "use-package": "2f09ce195f86c29aeb165c566398fae9b799793a",
+    "key-chord": "cb646e815c61f253ad9fdfbe058049dda4e2b32b"
+  },
+  "tests_per_run": 167,
+  "passed_per_run": 167,
+  "failed_runs": 0,
+  "observed_flakes": 0,
+  "exit_codes": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "wall_ns": [
+    933753277,
+    876418054,
+    1020340412,
+    836511511,
+    1021914413,
+    842000672,
+    903401964,
+    833804364,
+    1005800773,
+    916937991
+  ],
+  "median_ns": 910169977.5
+}

@@ -1,0 +1,27 @@
+leaf-convert.el at c6fa3884f422ade6b8cd2ee9fddc0a1154c80d0b
+Feature and customization group: leaf-convert
+Public definitions (package prefix, excluding double-hyphen internals)
+
+Autoloaded commands (interactive spec)
+  leaf-convert-insert-template (pkg)       package completion
+  leaf-convert-region-replace (beg end)    *r, prefix appends
+  leaf-convert-region-pop (beg end)        r
+  leaf-convert-buffer-replace ()           *, prefix appends
+  leaf-convert-buffer-pop ()               no arguments
+
+Autoloaded macros
+  leaf-convert (&rest body)
+  leaf-convert-from-use-package (sexp)
+
+Function
+  leaf-convert-from-contents (contents)
+
+Custom options (sexp)
+  leaf-convert-prefer-list-keywords
+  leaf-convert-except-after
+  leaf-convert-preface-op-list
+
+Variables
+  leaf-convert-config-like-keywords
+  leaf-convert-mode-like-keywords
+  leaf-convert-omit-leaf-name-keywords
