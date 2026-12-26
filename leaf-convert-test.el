@@ -761,7 +761,7 @@
         :setq-default ((garbage-collection-messages . t))
         :config (setq-default gc-cons-threshold (* 512 1024 1024))))))
 
-(cort-deftest-generate leaf-convert/diminish :equal
+(cort-deftest-generate leaf-convert/diminish-rainbow :equal
   '(
     ;; hide minor-mode lighter
     ((leaf-convert
@@ -1184,17 +1184,17 @@
       (prog1 'comint
         (customize-set-variable 'comint-buffer-maximum-size 20000 "Increase comint buffer size.")))
      '(leaf comint
-        :custom* ((comint-buffer-maximum-size 20000 "Increase comint buffer size.")))
+        :custom* ((comint-buffer-maximum-size 20000 "Increase comint buffer size."))))
 
-     ;; custom-set-variables also convert :custom* keyword
-     ((leaf-convert
-       (prog1 'comint
-         (custom-set-variables
-          '(comint-buffer-maximum-size 20000 "Increase comint buffer size.")
-          '(comint-prompt-read-only t "Make the prompt read only."))))
-      '(leaf comint
-         :custom* ((comint-buffer-maximum-size 20000 "Increase comint buffer size.")
-                   (comint-prompt-read-only t "Make the prompt read only.")))))))
+    ;; custom-set-variables also convert :custom* keyword
+    ((leaf-convert
+      (prog1 'comint
+        (custom-set-variables
+         '(comint-buffer-maximum-size 20000 "Increase comint buffer size.")
+         '(comint-prompt-read-only t "Make the prompt read only."))))
+     '(leaf comint
+        :custom* ((comint-buffer-maximum-size 20000 "Increase comint buffer size.")
+                  (comint-prompt-read-only t "Make the prompt read only."))))))
 
 (cort-deftest-generate leaf-convert/custom-face :equal
   '(
@@ -1442,6 +1442,34 @@
            (eval (leaf-convert (keymap-unset leaf-convert-test-keymap "x" t)) t)
            (list unset (lookup-key leaf-convert-test-keymap (kbd "x")))))
        '(nil ignore)))))
+
+(cort-deftest-generate leaf-convert/effect-order :equal
+  '(((leaf-convert (setq x 1) (before) (require 'a) (require 'b))
+     '(leaf leaf-convert :pre-setq ((x . 1)) :init (before) :require a b))
+    ((leaf-convert (before) (require 'a) (between) (require 'b) (after))
+     '(leaf leaf-convert :init (before) :require a :config (between) (require 'b) (after)))
+    ((leaf-convert (when a (foo)) (bar) (when a (foo)))
+     '(leaf leaf-convert :config (when a (foo)) (bar) (when a (foo))))
+    ((leaf-convert (when (and) (foo) (bar)))
+     '(leaf leaf-convert :config (foo) (bar)))
+    ((leaf-convert (unless (and) (foo) (bar))) '(leaf leaf-convert))
+    ((leaf-convert (when (and))) '(leaf leaf-convert))
+    ((leaf-convert (unless (and))) '(leaf leaf-convert))
+    ((leaf-convert (tick) (tick))
+     '(leaf leaf-convert :config (tick) (tick)))
+    ((leaf-convert (setq x 1) (setq x 2) (setq x 1))
+     '(leaf leaf-convert :setq ((x . 1) (x . 2) (x . 1))))
+    ((leaf-convert (global-set-key "a" 'foo) (global-set-key "a" 'bar)
+                   (global-set-key "a" 'foo))
+     '(leaf leaf-convert :bind (("a" . foo) ("a" . bar) ("a" . foo))))
+    ((leaf-convert (bind-keys :map demo-map ("a" . foo) ("a" . bar) ("a" . foo)))
+     '(leaf leaf-convert :bind ((demo-map ("a" . foo) ("a" . bar) ("a" . foo)))))
+    ((leaf-convert (bind-chord dynamic 'undo) (bind-chord dynamic 'undo nil)
+                   (key-chord-define-global dynamic 'undo))
+     '(leaf leaf-convert :config (bind-chord dynamic 'undo) (bind-chord dynamic 'undo nil)
+            (key-chord-define-global dynamic 'undo)))
+    ((leaf-convert-from-contents '((auth-setq-default (a . b))))
+     '(leaf leaf-convert :auth-setq-default ((a . b))))))
 
 (cort-deftest-generate leaf-convert/form-edge-cases :equal
   '(((leaf-convert

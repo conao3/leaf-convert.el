@@ -72,7 +72,7 @@
    :custom :custom* :custom-face :pl-custom :auth-custom
    :setq :pre-setq :setq-default
    :pl-setq :pl-pre-setq :pl-setq-default
-   :auth-setq :auth-pre-setq :auth-setq-defualt)
+   :auth-setq :auth-pre-setq :auth-setq-default)
   "Prefer list output keywords."
   :group 'leaf-convert
   :type 'sexp)
@@ -129,7 +129,7 @@ See https://www.gnu.org/software/emacs/manual/html_node/elisp/Mode-Line-Data.htm
 OP is either `bind-keys' or `bind-keys*'.
 BIND-KEYS-ARGS contains the arguments supplied to OP."
   (let* ((keyword (pcase op ('bind-keys 'bind) ('bind-keys* 'bind*)))
-         (leaf-keys-args (alist-get keyword contents))
+         (leaf-keys-args (reverse (alist-get keyword contents)))
          keyalist mapalist
          rawargs unknownfrg)
     (setq rawargs bind-keys-args)
@@ -188,10 +188,10 @@ BIND-KEYS-ARGS contains the arguments supplied to OP."
                         (pcase-dolist (`(,map . ,keys) keyalist)
                           (unless (eq 'global-map map)
                             (if-let* ((mappkg (alist-get map mapalist)))
-                                (setf (alist-get map lst) `(:package ,mappkg ,@(nreverse (delete-dups keys))))
-                              (setf (alist-get map lst) (nreverse (delete-dups keys))))))
+                                (setf (alist-get map lst) `(:package ,mappkg ,@(nreverse keys)))
+                              (setf (alist-get map lst) (nreverse keys)))))
                         (nreverse lst))
-                    ,@(delete-dups (alist-get 'global-map keyalist))))
+                    ,@(alist-get 'global-map keyalist)))
         (setf (alist-get keyword contents) tmp)))
     contents))
 
@@ -259,11 +259,6 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
       ;; :commands
       (`(autoload ,(or `',(and (pred symbolp) elm) `#',(and (pred symbolp) elm)) . ,_args)
        (push elm (alist-get 'commands contents)))
-      (`(unless (fboundp ,(or `',(and (pred symbolp) fn) `#',(and (pred symbolp) fn)))
-          (autoload ,(or `',(and (pred symbolp) elm) `#',(and (pred symbolp) elm)) . ,_args))
-       (if (eq fn elm)
-           (push elm (alist-get 'commands contents))
-         (push sexp (alist-get 'config contents))))
 
       ;; :bind, :bind*
       (`(keymap-global-set ,(and (pred stringp) key) ,(and (pred fnp) fn))
@@ -375,19 +370,21 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
 
       ;; :require
       (`(require ',(and (pred symbolp) elm))
-       (progn                           ; move :config sexp to :init section
-         (setf (alist-get 'pre-setq contents) (alist-get 'setq contents)) (setf (alist-get 'setq contents nil 'remove) nil)
-         (setf (alist-get 'init contents) (alist-get 'config contents)) (setf (alist-get 'config contents nil 'remove) nil))
+       (unless (alist-get 'require contents)
+         (dolist (pair '((setq . pre-setq) (config . init)))
+           (when-let* ((forms (alist-get (car pair) contents)))
+             (setf (alist-get (cdr pair) contents) forms
+                   (alist-get (car pair) contents nil 'remove) nil))))
        (push elm (alist-get 'require contents)))
       (`(require ',(and (pred symbolp) elm) nil ,_)
        (setq contents (leaf-convert-contents-new--sexp-1 `(require ',elm) contents)))
 
       ;; :chord, :chord*
-      (`(key-chord-define-global ,(or (and (pred stringp) key) (and (pred vector) key)) ,(or `',(and (pred symbolp) fn) `#',(and (pred symbolp) fn)))
+      (`(key-chord-define-global ,(or (and (pred stringp) key) (and (pred vectorp) key)) ,(or `',(and (pred symbolp) fn) `#',(and (pred symbolp) fn)))
        (push `(,key . ,fn) (alist-get 'chord contents)))
-      (`(bind-chord ,(or (and (pred stringp) key) (and (pred vector) key)) ,(or `',(and (pred symbolp) fn) `#',(and (pred symbolp) fn)))
+      (`(bind-chord ,(or (and (pred stringp) key) (and (pred vectorp) key)) ,(or `',(and (pred symbolp) fn) `#',(and (pred symbolp) fn)))
        (push `(,key . ,fn) (alist-get 'chord contents)))
-      (`(bind-chord ,(or (and (pred stringp) key) (and (pred vector) key)) ,(or `',(and (pred symbolp) fn) `#',(and (pred symbolp) fn)) nil)
+      (`(bind-chord ,(or (and (pred stringp) key) (and (pred vectorp) key)) ,(or `',(and (pred symbolp) fn) `#',(and (pred symbolp) fn)) nil)
        (push `(,key . ,fn) (alist-get 'chord contents)))
 
       ;; :diminish, :delight
@@ -417,13 +414,13 @@ Add convert SEXP to leaf-convert-contents to CONTENTS."
       ;; :setq, :setq-default
       (`(,(and (or 'setq 'setq-default) op) . ,args)
        ;; Splitting the form across keywords can reorder assignments.
-       ;; Keep repeated targets together, too: keyword values are deduplicated.
+       ;; Keep repeated targets together in the original form.
        (let ((count (ignore-errors (cl-list-length args)))
-             vars)
+             (vars (make-hash-table :test 'eq)))
          (if (and args count (cl-evenp count)
                   (cl-loop for (var value) on args by #'cddr
                            always (and (symbolp var) (constp value)
-                                       (not (memq var vars)) (push var vars))))
+                                       (not (gethash var vars)) (puthash var t vars))))
              (cl-loop for (var value) on args by #'cddr
                       do (push (cons var value) (alist-get op contents)))
            (push sexp (alist-get 'config contents)))))
@@ -461,8 +458,16 @@ whole block like `eval-after-load', into leaf keyword.'"
 
     ;; progn
     (`(progn . ,body)
-     (dolist (elm body)
-       (setq contents (leaf-convert-contents-new--sexp-internal elm contents (and toplevel (equal elm (car body)))))))
+     ;; A single :require section cannot represent intervening effects.
+     (let ((last-require (cl-position 'require body :key #'car-safe :from-end t))
+           (single (and toplevel (null (cdr body))))
+           seen-require raw)
+       (cl-loop for elm in body for i from 0 do
+                (cond ((eq (car-safe elm) 'require) (setq seen-require t))
+                      ((and seen-require (< i last-require)) (setq raw t)))
+                (if raw
+                    (push elm (alist-get 'config contents))
+                  (setq contents (leaf-convert-contents-new--sexp-internal elm contents single))))))
 
     ;; :when, :unless, :if
     (`(unless (fboundp ,(or `',(and (pred symbolp) fn) `#',(and (pred symbolp) fn))) ; use-pakage :commands idiom
@@ -484,6 +489,8 @@ whole block like `eval-after-load', into leaf keyword.'"
        (if (not toplevel*)
            (push sexp (alist-get 'config contents))
          (let ((form body))
+           (unless conditions
+             (setq form (list (cons 'progn (when (eq op 'when) body)))))
            (dolist (elm (reverse conditions))
              (setq form `((,(if (eq 'when op) 'when 'unless) ,elm ,@form))))
            (setq contents (leaf-convert-contents-new--sexp-internal (car form) contents toplevel))))))
@@ -539,14 +546,13 @@ If specified CONTENTS, add value to it instead of new instance."
                     (if built-in
                         (package--from-builtin built-in)
                       (cadr (assq pkg package-archive-contents)))))))
-         docs reqs tags files urls)
+         docs reqs tags urls)
     (cond
      ((and (not pkg)))
      ((and pkg (not desc))
       (if-let* ((file (locate-file (format "%s.el" pkg) load-path load-file-rep-suffixes)))
           (with-temp-buffer
             (insert-file-contents file)
-            (push file files)
             (push (lm-summary) docs)
             (when-let* ((url (lm-header "\\(?:x-\\)?\\(?:url\\|homepage\\)")))
               (push (if (string-match "\\`<\\(.+\\)>\\'" url)
@@ -571,7 +577,6 @@ If specified CONTENTS, add value to it instead of new instance."
         (push (intern (format "{{user}}/%s" pkg)) (alist-get 'el-get contents))))
      ((and pkg desc)
       (push (package-desc-summary desc) docs)
-      (push (locate-file (format "%s.el" pkg) load-path load-file-rep-suffixes) files)
       (push (cdr (assoc :url (package-desc-extras desc))) urls)
       (dolist (keyword (package-desc--keywords desc)) (push keyword tags))
       (setq reqs (package-desc-reqs desc))
@@ -582,7 +587,6 @@ If specified CONTENTS, add value to it instead of new instance."
     (push (format-time-string "%Y-%m-%d") (alist-get 'added contents))
     (dolist (doc docs)   (when doc (push doc (alist-get 'doc contents))))
     (dolist (tag tags)   (when tag (push tag (alist-get 'tag contents))))
-    ;; (dolist (file files) (when file (push (concat "~/" (file-relative-name file "~/")) (alist-get 'file contents))))
     (dolist (url urls)   (when url (push url (alist-get 'url contents))))
     
     (dolist (elm reqs)
@@ -802,8 +806,10 @@ If VAL contains the same value as leaf--name, replace it with t."
                                       (nreverse)
                                       (leaf-convert--convert-eval-after-load key)
                                       (leaf-convert--omit-leaf-name pkg key)
-                                      (leaf-convert--remove-constant key)
-                                      (delete-dups))))
+                                      (leaf-convert--remove-constant key))))
+                  (unless (or (memq key leaf-convert-config-like-keywords)
+                              (memq key '(:setq :pre-setq :setq-default :bind :bind* :chord :chord*)))
+                    (setq value* (delete-dups value*)))
                   (if (memq key leaf-convert-prefer-list-keywords)
                       `(,key ,value*)
                     `(,key ,@value*))))
